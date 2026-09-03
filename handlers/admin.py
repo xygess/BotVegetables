@@ -49,8 +49,11 @@ async def show_stat(message):
     total_text = "ИТОГО:\n"
     text = ""
     for i in order:
+        if not order[i].get("pizzeria"):
+            continue
         if order[i]['status'] == 'approve':
             text += order[i]['pizzeria'] + ':\n'
+            cart = order[i].get('cart', {})
             for j in order[i]['cart']:
                 text += j + ' - ' + str(order[i]['cart'][j]) + ' кг\n'
                 total[j] += order[i]['cart'][j]

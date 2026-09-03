@@ -65,6 +65,14 @@ async def send_cart(event):
                   PayloadContainsRule({'cmd': 'send_order'}))
 async def send_order(event):
     payload = await data_for_order(event)
+    if not payload.get("pizzeria"):
+        await bot.api.messages.send(
+            peer_id=event.object.peer_id,
+            random_id=0,
+            message="Не удалось определить точку. Начните заказ заново."
+        )
+        await bot.state_dispenser.delete(event.object.peer_id)
+        return
     if payload is not None:
         await event.ctx_api.messages.delete(peer_id=event.object.peer_id,
                                             cmids=event.object.conversation_message_id + 1,
@@ -93,11 +101,15 @@ async def send_order(event):
                   PayloadContainsRule({'cmd': 'choice_of_vegetable'}))
 async def quantity(event):
     payload = await data_vegetable(event)
-    if payload is not None:
+    if payload is not None and payload.get("pizzeria") is not None:
         await bot.state_dispenser.set(event.object.peer_id,
                                       SuperStates.ENTER_QUANTITY,
                                       **payload)
         await replace_message(event, 'Введите количество в килограммах, например - 10, 5.5, 0.1', None)
+    else:
+        await bot.api.messages.send(peer_id=event.object.peer_id,
+                                    message=f'Произошла ошибка. Начните новый заказ.',
+                                    random_id=0)
 
 
 @bot.on.raw_event(GroupEventType.MESSAGE_EVENT,
