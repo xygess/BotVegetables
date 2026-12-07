@@ -18,14 +18,23 @@ class ConfigurationTests(unittest.TestCase):
         self.data = self.root / "local"
         self.data.mkdir()
         for name, value in {
-            "adress": {}, "orders": {}, "users": {"users": []}, "vegetables": ["Лук"]
+            "adress": {},
+            "orders": {},
+            "users": {"users": []},
+            "vegetables": ["Лук"],
         }.items():
             (self.data / f"{name}.json").write_text(json.dumps(value), encoding="utf8")
 
-        self.env = dict(APP_ENV="test", VK_TOKEN="fixture", VK_ADMIN_IDS="1, 2",
-                        BOT_DATA_DIR="local")
-        for context in (patch.object(settings, "PROJECT_DIR", self.root),
-                        patch.dict(os.environ, self.env, clear=True)):
+        self.env = dict(
+            APP_ENV="test",
+            VK_TOKEN="fixture",
+            VK_ADMIN_IDS="1, 2",
+            BOT_DATA_DIR="local",
+        )
+        for context in (
+            patch.object(settings, "PROJECT_DIR", self.root),
+            patch.dict(os.environ, self.env, clear=True),
+        ):
             context.start()
             self.addCleanup(context.stop)
         settings.get_settings.cache_clear()
@@ -51,12 +60,15 @@ class ConfigurationTests(unittest.TestCase):
         (self.root / "data").mkdir()
         for key, values in {
             "VK_ADMIN_IDS": ["", "1,", "-1", "0", "1,x"],
-            "APP_ENV": ["staging"], "BOT_DATA_DIR": ["missing", "data"],
+            "APP_ENV": ["staging"],
+            "BOT_DATA_DIR": ["missing", "data"],
             "VK_TOKEN": ["secret with spaces", " "],
         }.items():
             for value in values:
                 with self.subTest(key=key), patch.dict(os.environ, {key: value}):
-                    with self.assertRaisesRegex(settings.ConfigurationError, key) as error:
+                    with self.assertRaisesRegex(
+                        settings.ConfigurationError, key
+                    ) as error:
                         settings.get_settings()
                     if key == "VK_TOKEN" and value.strip():
                         self.assertNotIn(value, str(error.exception))

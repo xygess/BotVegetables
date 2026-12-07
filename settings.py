@@ -5,7 +5,6 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-
 PROJECT_DIR = Path(__file__).resolve().parent
 
 
@@ -34,7 +33,9 @@ def get_settings() -> Settings:
 
     app_env = _required("APP_ENV")
     if app_env not in {"development", "test", "production"}:
-        raise ConfigurationError("APP_ENV должен быть development, test или production.")
+        raise ConfigurationError(
+            "APP_ENV должен быть development, test или production."
+        )
 
     token = _required("VK_TOKEN")
     if any(char.isspace() for char in token):
@@ -54,7 +55,9 @@ def get_settings() -> Settings:
 
     data_dir = (PROJECT_DIR / _required("BOT_DATA_DIR")).resolve()
     if not data_dir.is_dir():
-        raise ConfigurationError("BOT_DATA_DIR должен указывать на существующий каталог.")
+        raise ConfigurationError(
+            "BOT_DATA_DIR должен указывать на существующий каталог."
+        )
     legacy_dir = (PROJECT_DIR / "data").resolve()
     if app_env != "production" and data_dir.is_relative_to(legacy_dir):
         raise ConfigurationError(
