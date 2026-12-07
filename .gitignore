@@ -1,7 +1,46 @@
+
+# Legacy configuration
 config.py
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Testing and code quality
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# VKBottle
 .vkbottle/
-.vkbottle/bot-polling
-.idea
+
+# Logs
+*.log
+logs/
+
+# Local runtime data
+data_local/
+/data/
+
+# IDE
+.idea/
+.vscode/
+
+# OS
 .DS_Store

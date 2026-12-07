@@ -1,6 +1,8 @@
 from vkbottle.bot import Bot
-from config import TOKEN
-from config import ADMIN
 
-adm = ADMIN
-bot = Bot(token=TOKEN)
+from settings import get_settings
+
+
+settings = get_settings()
+adm = settings.vk_admin_ids
+bot = Bot(token=settings.vk_token)

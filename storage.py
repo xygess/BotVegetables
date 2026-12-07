@@ -1,8 +1,16 @@
 import json
 
+from settings import ConfigurationError, get_settings
+
+
+DATA_DIR = get_settings().data_dir
+for filename in ("adress.json", "orders.json", "users.json", "vegetables.json"):
+    if not (DATA_DIR / filename).is_file():
+        raise ConfigurationError(f"В каталоге BOT_DATA_DIR отсутствует файл {filename}.")
+
 
 def read_pizzeria():
-    with open('data/adress.json', 'r', encoding='utf8') as f:
+    with open(DATA_DIR / 'adress.json', 'r', encoding='utf8') as f:
         piz = json.load(f)
     return list(piz.values())
 
@@ -11,29 +19,29 @@ def write_pizzeria(pizzeria):
     out = {}
     for index, adress in enumerate(pizzeria):
         out[index] = adress
-    with open('data/adress.json', 'w', encoding='utf8') as f:
+    with open(DATA_DIR / 'adress.json', 'w', encoding='utf8') as f:
         json.dump(out, f, ensure_ascii=False, indent=4)
 
 
 def read_order():
-    with open('data/orders.json', 'r', encoding='utf8') as f:
+    with open(DATA_DIR / 'orders.json', 'r', encoding='utf8') as f:
         ord = json.load(f)
     return ord
 
 
 def write_order(ord):
-    with open('data/orders.json', 'w', encoding='utf8') as f:
+    with open(DATA_DIR / 'orders.json', 'w', encoding='utf8') as f:
         json.dump(ord, f, ensure_ascii=False, indent=4)
 
 
 def read_clients():
-    with open('data/users.json', 'r', encoding='utf8') as f:
+    with open(DATA_DIR / 'users.json', 'r', encoding='utf8') as f:
         clients = json.load(f)
     return clients
 
 
 def write_clients(clients):
-    with open('data/users.json', 'w', encoding='utf8') as f:
+    with open(DATA_DIR / 'users.json', 'w', encoding='utf8') as f:
         json.dump(clients, f, ensure_ascii=False, indent=4)
 
 
@@ -44,5 +52,5 @@ def save_client(user_id):
         write_clients(clients)
 
 
-with open('data/vegetables.json', 'r', encoding='utf8') as f:
+with open(DATA_DIR / 'vegetables.json', 'r', encoding='utf8') as f:
     veg = json.load(f)
