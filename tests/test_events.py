@@ -1,9 +1,14 @@
+import asyncio
 import importlib
 import json
+import os
+import stat
 import sys
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
+from uuid import UUID, uuid4
 
 import pytest
 from vkbottle.dispatch.dispenser.builtin import BuiltinStateDispenser
@@ -232,9 +237,12 @@ async def test_user_order_flow(app):
     await app.order.send_cart(callback(app, dict(CALLBACKS["send_cart"], pizzeria="Е")))
     await app.order.quantity(callback(app, CALLBACKS["quantity"]))
     await app.order.quantity_handler(message(text="2,5"))
-    await app.order.send_order(callback(app, CALLBACKS["send_order"]))
+    draft_id = (await app.fsm.get(10)).payload["draft_id"]
+    await app.order.send_order(
+        callback(app, dict(CALLBACKS["send_order"], draft_id=draft_id))
+    )
     assert app.storage.read_order()["1"] == dict(
-        ORDER, cart={"Лук": 2.5}, pizzeria="Е", user_id=10
+        ORDER, cart={"Лук": 2.5}, pizzeria="Е", user_id=10, draft_id=draft_id
     )
     assert await app.fsm.get(10) is None
 
@@ -319,3 +327,254 @@ async def test_notification_after_save(app):
         callback(app, {"cmd": "approve", "order_id": 0, "action": "approve"})
     )
     assert "Не удалось уведомить" in app.messages.send.await_args.kwargs["message"]
+
+
+async def ready_order(app, peer=10):
+    draft_id = str(uuid4())
+    await app.fsm.set(peer, app.states.ORDERING, **DRAFT, draft_id=draft_id)
+    return callback(app, {"cmd": "send_order", "draft_id": draft_id}, peer, peer)
+
+
+@asynccontextmanager
+async def during_delivery(send, operation):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def pause_first(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+
+    with patch.object(send, "side_effect", pause_first):
+        first = asyncio.create_task(operation)
+        try:
+            async with asyncio.timeout(3):
+                await entered.wait()
+                yield
+        finally:
+            release.set()
+            await first
+
+
+async def test_two_submissions_one_draft(app):
+    event = await ready_order(app)
+    with patch.object(app.order, "send_to_adm", new_callable=AsyncMock) as notify:
+        async with during_delivery(notify, app.order.send_order(event)):
+            await app.order.send_order(event)
+        assert notify.await_count == 1
+    assert len(app.storage.read_order()) == 2
+
+
+async def test_sequential_repeat(app):
+    event = await ready_order(app)
+    await app.order.send_order(event)
+    before = app.storage.read_order()
+    assert len(before) == 2
+    await app.order.send_order(event)
+    assert app.storage.read_order() == before
+
+
+async def test_identical_carts_distinct_submissions(app):
+    for _ in range(2):
+        await app.order.send_order(await ready_order(app))
+    assert len(app.storage.read_order()) == 3
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+async def test_previous_button(app, legacy):
+    old = await ready_order(app)
+    if legacy:
+        del old.object.payload["draft_id"]
+    await ready_order(app)
+    current = await app.fsm.get(10)
+    await app.order.send_order(old)
+    assert app.storage.read_order() == {"0": ORDER}
+    assert await app.fsm.get(10) == current
+    assert "Начните новый заказ" in app.messages.send.await_args.kwargs["message"]
+
+
+async def test_simultaneous_different_peers(app):
+    first, second = await ready_order(app, 11), await ready_order(app, 12)
+    with patch.object(app.order, "send_to_adm", new_callable=AsyncMock) as notify:
+        async with during_delivery(notify, app.order.send_order(first)):
+            await app.order.send_order(second)
+    orders = app.storage.read_order()
+    assert [o["user_id"] for o in orders.values()] == [25, 11, 12]
+
+
+def decision(app, action):
+    return app.admin.send_answer(
+        callback(app, {"cmd": "approve", "order_id": 0, "action": action})
+    )
+
+
+@pytest.mark.parametrize("other", ["decline", "clear", "create"])
+async def test_other_operation_during_approval(app, other):
+    event = await ready_order(app, 11)
+    app.storage.write_order({"0": dict(ORDER, pizzeria="Б")})
+    async with during_delivery(app.messages.send, decision(app, "approve")):
+        if other == "decline":
+            await decision(app, "decline")
+        elif other == "clear":
+            await app.admin.clear_stat(message())
+        else:
+            await app.order.send_order(event)
+    orders = app.storage.read_order()
+    assert orders["0"]["status"] == ("history" if other == "clear" else "approve")
+    if other == "create":
+        assert orders["1"]["user_id"] == 11
+    decisions = [
+        c.kwargs["message"]
+        for c in app.messages.send.await_args_list
+        if c.kwargs["peer_id"] == 25
+    ]
+    assert decisions == ["Ваш заказ принят"]
+
+
+async def test_delivery_failure_then_repeat(app):
+    event = await ready_order(app)
+    with patch.object(app.order, "send_to_adm", side_effect=OSError("delivery")):
+        with pytest.raises(OSError, match="delivery"):
+            await app.order.send_order(event)
+    published = app.storage.read_order()
+    assert len(published) == 2
+    await app.order.send_order(event)
+    assert app.storage.read_order() == published
+
+
+@pytest.mark.parametrize("published", [False, True])
+async def test_retry_after_storage_failure(app, published):
+    event = await ready_order(app)
+    sync = os.fsync
+
+    def fail_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync")
+        sync(fd)
+
+    failure = (
+        patch.object(os, "fsync", fail_sync)
+        if published
+        else patch.object(os, "replace", side_effect=OSError("replace"))
+    )
+    with failure, pytest.raises(OSError):
+        await app.order.send_order(event)
+    assert len(app.storage.read_order()) == (2 if published else 1)
+    if not published:
+        assert (await app.fsm.get(10)).payload["draft_id"] == event.object.payload[
+            "draft_id"
+        ]
+    await app.order.send_order(event)
+    assert len(app.storage.read_order()) == 2
+
+
+async def test_new_draft_during_delivery(app):
+    event = await ready_order(app)
+    with patch.object(app.order, "send_to_adm", new_callable=AsyncMock) as notify:
+        async with during_delivery(notify, app.order.send_order(event)):
+            await app.order.choice_of_pizzeria(message())
+            new = await app.fsm.get(10)
+    assert new is not None
+    assert await app.fsm.get(10) == new
+
+
+async def test_new_draft_identifier_and_button(app):
+    identifiers = set()
+    for _ in range(2):
+        await app.order.choice_of_pizzeria(message())
+        draft = (await app.fsm.get(10)).payload
+        identifiers.add(UUID(draft["draft_id"]))
+        await app.order.send_cart(callback(app, CALLBACKS["send_cart"]))
+        cart_message = app.messages.send.await_args_list[-2].kwargs
+        button = json.loads(cart_message["keyboard"])["buttons"][0][0]
+        assert button["action"]["payload"]["draft_id"] == draft["draft_id"]
+    assert len(identifiers) == 2
+
+
+async def test_already_published_draft_in_fsm(app):
+    event = await ready_order(app)
+    app.storage.write_order(
+        {"0": dict(ORDER, draft_id=event.object.payload["draft_id"])}
+    )
+    before = app.storage.read_order()
+    await app.order.send_order(event)
+    assert app.storage.read_order() == before
+    assert await app.fsm.get(10) is None
+
+
+async def test_unreadable_orders_after_publication(app):
+    event = await ready_order(app)
+    sync = os.fsync
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("directory sync failed")
+        sync(fd)
+
+    with (
+        patch.object(os, "fsync", fail_directory),
+        patch.object(app.order, "read_order", side_effect=OSError("cannot verify")),
+        pytest.raises(OSError, match="cannot verify"),
+    ):
+        await app.order.send_order(event)
+    before = app.storage.read_order()
+    assert len(before) == 2
+    assert (await app.fsm.get(10)).payload["draft_id"] == event.object.payload[
+        "draft_id"
+    ]
+    app.messages.send.assert_not_awaited()
+    await app.order.send_order(event)
+    assert app.storage.read_order() == before
+    assert await app.fsm.get(10) is None
+    app.messages.send.assert_not_awaited()
+
+
+async def test_admin_transition_during_product_selection(app):
+    await ready_order(app)
+    checked, proceed, started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real_draft = app.order.callback_draft
+
+    async def pause_validated(*args):
+        draft = await real_draft(*args)
+        checked.set()
+        await proceed.wait()
+        return draft
+
+    async def begin_admin():
+        await checked.wait()
+        started.set()
+        await app.admin.create_pizzeria(message())
+
+    with patch.object(app.order, "callback_draft", pause_validated):
+        async with asyncio.timeout(3), asyncio.TaskGroup() as group:
+            group.create_task(app.order.quantity(callback(app, CALLBACKS["quantity"])))
+            group.create_task(begin_admin())
+            await started.wait()
+            proceed.set()
+    assert (await app.fsm.get(10)).state == app.states.CREATE
+
+
+async def test_send_button_payload_size_is_independent_of_cart(app):
+    draft_id = "12345678-1234-4321-8123-123456789abc"
+    full_cart = {
+        "Перец болгарский": 2.5,
+        "Капуста белокочанная": 4,
+        "Лук репчатый": 3,
+        "Помидоры черри": 1.5,
+        "Огурцы свежие": 2,
+        "Морковь": 5,
+    }
+
+    async def button_payload(cart):
+        await app.order.render_cart(
+            dict(DRAFT, cart=cart, draft_id=draft_id), peer_id=10
+        )
+        keyboard = json.loads(app.messages.send.await_args.kwargs["keyboard"])
+        return keyboard["buttons"][0][0]["action"]["payload"]
+
+    full = await button_payload(full_cart)
+    empty = await button_payload({})
+    serialized = json.dumps(full, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )
+    assert len(serialized) == 70
+    assert full == empty == {"cmd": "send_order", "draft_id": draft_id}
