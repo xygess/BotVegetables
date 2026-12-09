@@ -1,11 +1,10 @@
 from keyboards import build_keyboard, build_send_order_keyboard
 from loader import bot
-from services.order import replace_message, set_page
+from services.order import replace_message
 from services.prepare_data import order_text
 
 
-async def render_pizzeria_menu(user_id, action=0, event=None):
-    page = await set_page(user_id, action)
+async def render_pizzeria_menu(user_id, page=0, event=None):
     keyboard = build_keyboard(page)
     text = "Выберите пиццерию"
     if event:

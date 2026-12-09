@@ -1,20 +1,41 @@
 from vkbottle import GroupEventType
-from vkbottle.bot import MessageEvent
+from vkbottle.bot import Message, MessageEvent
 from vkbottle.dispatch.rules.base import PayloadContainsRule
 
 from loader import adm, bot
+from services.events import callback_payload
 from states import SuperStates
 from storage import read_order, read_pizzeria, veg, write_order, write_pizzeria
 
 
+def is_admin(sender_id: object) -> bool:
+    return type(sender_id) is int and sender_id in adm
+
+
+async def valid_address_input(message: Message, expected: SuperStates) -> bool:
+    if not is_admin(message.from_id):
+        return False
+    state = await bot.state_dispenser.get(message.peer_id)
+    if state is None or state.state != str(expected):
+        return False
+    if not isinstance(message.text, str) or not message.text.strip():
+        await message.answer("Введите адрес точки")
+        return False
+    return True
+
+
 @bot.on.message(text=["создать точку", "Создать точку"], peer_ids=adm)
-async def create_pizzeria(message):
+async def create_pizzeria(message: Message) -> None:
+    if not is_admin(message.from_id):
+        return
     await message.answer("Введите адрес точки для добавления")
     await bot.state_dispenser.set(message.peer_id, SuperStates.CREATE)
 
 
 @bot.on.message(state=SuperStates.CREATE)
-async def create_handler(message):
+async def create_handler(message: Message) -> None:
+    if not await valid_address_input(message, SuperStates.CREATE):
+        return
     piz = read_pizzeria()
     piz.append(message.text)
     piz.sort()
@@ -24,13 +45,17 @@ async def create_handler(message):
 
 
 @bot.on.message(text=["удалить точку", "Удалить точку"], peer_ids=adm)
-async def delete_pizzeria(message):
+async def delete_pizzeria(message: Message) -> None:
+    if not is_admin(message.from_id):
+        return
     await message.answer("Введите адрес точки для удаления")
     await bot.state_dispenser.set(message.peer_id, SuperStates.DELETE)
 
 
 @bot.on.message(state=SuperStates.DELETE)
-async def delete_handler(message):
+async def delete_handler(message: Message) -> None:
+    if not await valid_address_input(message, SuperStates.DELETE):
+        return
     piz = read_pizzeria()
     if message.text in piz:
         piz.remove(message.text)
@@ -44,7 +69,9 @@ async def delete_handler(message):
 
 
 @bot.on.message(fuzzy=["показать сводку"], peer_ids=adm)
-async def show_stat(message):
+async def show_stat(message: Message) -> None:
+    if not is_admin(message.from_id):
+        return
     order = read_order()
     total = {i: 0 for i in veg}
     total_text = "ИТОГО:\n"
@@ -67,7 +94,9 @@ async def show_stat(message):
 
 
 @bot.on.message(fuzzy=["очистить сводку"], peer_ids=adm)
-async def clear_stat(message):
+async def clear_stat(message: Message) -> None:
+    if not is_admin(message.from_id):
+        return
     order = read_order()
     for ord in order:
         order[ord]["status"] = "history"
@@ -78,41 +107,44 @@ async def clear_stat(message):
 @bot.on.raw_event(
     GroupEventType.MESSAGE_EVENT, MessageEvent, PayloadContainsRule({"cmd": "approve"})
 )
-async def send_answer(event):
-    await event.ctx_api.messages.send_message_event_answer(
-        event_id=event.object.event_id,
-        user_id=event.object.user_id,
-        peer_id=event.object.peer_id,
-    )
-    payload = event.object.payload
-    answer = "принят" if payload["action"] == "approve" else "отклонен"
-    ord = read_order()
+async def send_answer(event: MessageEvent) -> None:
+    payload = await callback_payload(event, "approve")
+    if payload is None or not is_admin(event.object.user_id):
+        return
+    action = payload.get("action")
+    order_id = payload.get("order_id")
     if (
-        str(payload["order_id"]) not in ord
-        or ord[str(payload["order_id"])]["status"] == "pending"
+        action not in ("approve", "decline")
+        or type(order_id) is not int
+        or order_id < 0
     ):
-        await bot.api.messages.send(
-            peer_id=event.object.peer_id,
-            message=f"Заказ для {ord[str(payload['order_id'])]['pizzeria']} {answer}",
-            random_id=0,
-        )
-        try:
-            await bot.api.messages.send(
-                peer_id=ord[str(payload["order_id"])]["user_id"],
-                message=f"Ваш заказ {answer}",
-                random_id=0,
-            )
-        except Exception:
-            await bot.api.messages.send(
-                peer_id=event.object.peer_id,
-                message=f"Не удалось уведомить пользователя.\nЗаказ всё равно {answer}",
-                random_id=0,
-            )
-        ord[str(payload["order_id"])]["status"] = payload["action"]
-        write_order(ord)
-    else:
+        return
+
+    orders = read_order()
+    order = orders.get(str(order_id))
+    if order is None or order.get("status") != "pending":
         await bot.api.messages.send(
             peer_id=event.object.peer_id,
             message="Заказ больше не ожидает согласования.",
+            random_id=0,
+        )
+        return
+
+    order["status"] = action
+    write_order(orders)
+    answer = "принят" if action == "approve" else "отклонен"
+    await bot.api.messages.send(
+        peer_id=event.object.peer_id,
+        message=f"Заказ для {order['pizzeria']} {answer}",
+        random_id=0,
+    )
+    try:
+        await bot.api.messages.send(
+            peer_id=order["user_id"], message=f"Ваш заказ {answer}", random_id=0
+        )
+    except Exception:
+        await bot.api.messages.send(
+            peer_id=event.object.peer_id,
+            message=f"Не удалось уведомить пользователя.\nЗаказ всё равно {answer}",
             random_id=0,
         )
