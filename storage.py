@@ -81,5 +81,14 @@ def save_client(user_id):
         write_clients(clients)
 
 
+def remove_client(user_id: int) -> bool:
+    clients = read_clients()
+    if user_id not in clients["users"]:
+        return False
+    clients["users"].remove(user_id)
+    write_clients(clients)
+    return True
+
+
 with open(DATA_DIR / "vegetables.json", encoding="utf8") as f:
     veg = json.load(f)

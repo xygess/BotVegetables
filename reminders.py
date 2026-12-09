@@ -2,7 +2,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from loader import adm, bot
-from storage import read_clients, write_clients
+from services.dialog import dialog_lock
+from services.notifications import Delivery, notify
+from storage import read_clients, remove_client
 
 
 @bot.loop_wrapper.interval(minutes=1)
@@ -13,23 +15,17 @@ async def reminders_scheduler():
         await send_reminders()
 
 
-async def send_reminders():
-    clients = read_clients()
-    user_for_remove = []
-    for i in clients["users"]:
-        try:
-            await bot.api.messages.send(
-                peer_id=i, message="Не забудьте отправить новый заказ!", random_id=0
+async def send_reminders() -> None:
+    for peer_id in read_clients()["users"]:
+        async with dialog_lock(peer_id):
+            result = await notify(
+                "reminder", peer_id, "Не забудьте отправить новый заказ!"
             )
-        except Exception:
-            for j in adm:
-                await bot.api.messages.send(
-                    peer_id=j,
-                    message=f"Не удалось отправить напоминание [id{i}|пользователю].\n"
-                    f"Пользователь удален из рассылки.",
-                    random_id=0,
-                )
-            user_for_remove.append(i)
-    for i in user_for_remove:
-        clients["users"].remove(i)
-    write_clients(clients)
+            removed = result is Delivery.DENIED and remove_client(peer_id)
+        if result is Delivery.SENT:
+            continue
+        message = f"Не удалось отправить напоминание [id{peer_id}|пользователю]."
+        if removed:
+            message += "\nПользователь удален из рассылки."
+        for admin_id in adm:
+            await notify("reminder_alert", admin_id, message)
