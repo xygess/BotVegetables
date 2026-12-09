@@ -5,6 +5,7 @@ from vkbottle.dispatch.rules.base import PayloadContainsRule
 from loader import adm, bot
 from services.dialog import dialog_lock
 from services.events import callback_payload
+from services.notifications import Delivery, notify
 from states import SuperStates
 from storage import read_order, read_pizzeria, veg, write_order, write_pizzeria
 
@@ -128,28 +129,30 @@ async def send_answer(event: MessageEvent) -> None:
     orders = read_order()
     order = orders.get(str(order_id))
     if order is None or order.get("status") != "pending":
-        await bot.api.messages.send(
-            peer_id=event.object.peer_id,
-            message="Заказ больше не ожидает согласования.",
-            random_id=0,
+        await notify(
+            "decision_stale",
+            event.object.peer_id,
+            "Заказ больше не ожидает согласования.",
+            order_id=order_id,
         )
         return
 
     order["status"] = action
     write_order(orders)
     answer = "принят" if action == "approve" else "отклонен"
-    await bot.api.messages.send(
-        peer_id=event.object.peer_id,
-        message=f"Заказ для {order['pizzeria']} {answer}",
-        random_id=0,
+    await notify(
+        "decision_admin",
+        event.object.peer_id,
+        f"Заказ для {order['pizzeria']} {answer}",
+        order_id=order_id,
     )
-    try:
-        await bot.api.messages.send(
-            peer_id=order["user_id"], message=f"Ваш заказ {answer}", random_id=0
-        )
-    except Exception:
-        await bot.api.messages.send(
-            peer_id=event.object.peer_id,
-            message=f"Не удалось уведомить пользователя.\nЗаказ всё равно {answer}",
-            random_id=0,
+    result = await notify(
+        "decision_client", order["user_id"], f"Ваш заказ {answer}", order_id=order_id
+    )
+    if result is not Delivery.SENT:
+        await notify(
+            "decision_alert",
+            event.object.peer_id,
+            f"Не удалось уведомить пользователя.\nЗаказ всё равно {answer}",
+            order_id=order_id,
         )

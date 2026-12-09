@@ -1,4 +1,3 @@
-import logging
 import re
 from asyncio import to_thread
 from math import isfinite
@@ -12,7 +11,7 @@ from keyboards import build_start_keyboard
 from loader import adm, bot
 from services.dialog import dialog_lock
 from services.events import STALE_ORDER, CallbackEnvelope, callback_draft, draft_for
-from services.notifications import send_to_adm
+from services.notifications import Delivery, log_failure, notify, send_to_adm
 from services.order import (
     create_order,
     has_submission,
@@ -28,8 +27,8 @@ bot.on.raw_event_view.register_middleware(CallbackEnvelope)
 
 @bot.on.message(fuzzy=["/start", "начать"])
 async def start_handler(message):
-    save_client(message.peer_id)
     async with dialog_lock(message.peer_id):
+        save_client(message.peer_id)
         await bot.state_dispenser.set(
             message.peer_id, SuperStates.START_STATE, page=None
         )
@@ -41,8 +40,8 @@ async def start_handler(message):
 
 @bot.on.message(fuzzy=["новый заказ"])
 async def choice_of_pizzeria(message):
-    save_client(message.peer_id)
     async with dialog_lock(message.peer_id):
+        save_client(message.peer_id)
         await bot.state_dispenser.set(
             message.peer_id,
             SuperStates.CHOICE_OF_PIZZERIA,
@@ -140,21 +139,24 @@ async def send_order(event: MessageEvent) -> None:
             cmids=event.object.conversation_message_id + 1,
             delete_for_all=True,
         )
-    except Exception:
-        logging.getLogger(__name__).exception("Не удалось удалить сообщение корзины")
-    await send_to_adm(order_id, payload)
-    try:
-        await bot.api.messages.send(
-            peer_id=payload["user_id"],
-            message="Ваш заказ отправлен на согласование",
-            random_id=0,
-        )
-    except Exception:
-        for i in adm:
-            await bot.api.messages.send(
-                peer_id=i,
-                message="Не удалось уведомить пользователя о статусе согласования.",
-                random_id=0,
+    except Exception as exc:
+        log_failure("delete_cart_message", peer_id, order_id, exc)
+    delivered = await send_to_adm(order_id, payload)
+    confirmation = (
+        "Ваш заказ отправлен на согласование"
+        if delivered
+        else "Ваша заявка сохранена, но уведомить администраторов не удалось."
+    )
+    result = await notify(
+        "order_confirmation", payload["user_id"], confirmation, order_id=order_id
+    )
+    if result is not Delivery.SENT:
+        for admin_id in adm:
+            await notify(
+                "confirmation_alert",
+                admin_id,
+                "Не удалось уведомить пользователя о статусе согласования.",
+                order_id=order_id,
             )
 
 

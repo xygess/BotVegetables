@@ -1,53 +1,19 @@
 import asyncio
-import importlib
 import json
 import os
 import stat
-import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from vkbottle.dispatch.dispenser.builtin import BuiltinStateDispenser
-from vkbottle.framework.labeler.bot import BotLabeler
 
 pytestmark = pytest.mark.asyncio
 
 ORDER = {"status": "pending", "pizzeria": "А", "cart": {"Лук": 1}, "user_id": 25}
 DRAFT = {"pizzeria": "А", "cart": {"Лук": 0}, "page": 0, "current_product": None}
-
-
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    for name, value in {
-        "orders": {"0": ORDER},
-        "adress": {"0": "А"},
-        "vegetables": ["Лук"],
-        "users": {"users": []},
-    }.items():
-        (tmp_path / f"{name}.json").write_text(json.dumps(value), encoding="utf-8")
-    bot = Mock()
-    bot.state_dispenser = BuiltinStateDispenser()
-    bot.api.messages = AsyncMock()
-    bot.on = BotLabeler()
-    with patch.dict(sys.modules, loader=SimpleNamespace(adm=[10], bot=bot)):
-        settings = importlib.import_module("settings")
-        monkeypatch.setattr(
-            settings, "get_settings", lambda: SimpleNamespace(data_dir=tmp_path)
-        )
-        yield SimpleNamespace(
-            admin=importlib.import_module("handlers.admin"),
-            order=importlib.import_module("handlers.order"),
-            storage=importlib.import_module("storage"),
-            states=importlib.import_module("states").SuperStates,
-            fsm=bot.state_dispenser,
-            messages=bot.api.messages,
-            raw=bot.on.raw_event_view,
-            api=bot.api,
-        )
 
 
 def message(sender=10, peer=10, text="Б"):
@@ -578,3 +544,109 @@ async def test_send_button_payload_size_is_independent_of_cart(app):
     )
     assert len(serialized) == 70
     assert full == empty == {"cmd": "send_order", "draft_id": draft_id}
+
+
+@pytest.mark.parametrize("failed,all_failed", [({10}, False), ({10, 11}, True)])
+async def test_admin_order_delivery(app, failed, all_failed):
+    app.order.adm.append(11)
+    event = await ready_order(app, 22)
+
+    async def send(peer_id, **kwargs):
+        if peer_id in failed:
+            raise ConnectionError("fixture")
+
+    app.messages.send.side_effect = send
+    await app.order.send_order(event)
+    assert [c.kwargs["peer_id"] for c in app.messages.send.await_args_list] == [
+        10,
+        11,
+        22,
+    ]
+    text = app.messages.send.await_args.kwargs["message"].lower()
+    if all_failed:
+        assert "сохран" in text and "не удалось" in text
+    else:
+        assert text == "ваш заказ отправлен на согласование"
+    published = app.storage.read_order()
+    assert len(published) == 2
+    await app.order.send_order(event)
+    assert app.storage.read_order() == published
+    assert (
+        sum(c.kwargs["peer_id"] in (10, 11) for c in app.messages.send.await_args_list)
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    "failed,expected",
+    [({10}, [10, 25]), ({25}, [10, 25, 10]), ({10, 25}, [10, 25, 10])],
+)
+async def test_decision_delivery_isolated(app, failed, expected):
+    async def send(peer_id, **kwargs):
+        if peer_id in failed:
+            raise TimeoutError("fixture")
+
+    app.messages.send.side_effect = send
+    await decision(app, "approve")
+    assert app.storage.read_order()["0"]["status"] == "approve"
+    assert [c.kwargs["peer_id"] for c in app.messages.send.await_args_list] == expected
+
+
+async def test_safe_delivery_logs(app, caplog):
+    import logging
+
+    from vkbottle.exception_factory import VKAPIError
+
+    from services.notifications import configure_notification_logging
+
+    configure_notification_logging()
+    caplog.set_level(logging.INFO)
+    app.storage.write_order({"0": dict(ORDER, pizzeria="PRIVATE_ORDER")})
+
+    async def send(peer_id, **kwargs):
+        if peer_id == 10:
+            raise VKAPIError[902](
+                error_msg="PRIVATE_ERROR",
+                extra_field="PRIVATE_RESPONSE",
+                request_params=[{"key": "access_token", "value": "PRIVATE_TOKEN"}],
+            )
+
+    app.messages.send.side_effect = send
+    await decision(app, "approve")
+    log = caplog.text
+    for secret in (
+        "PRIVATE_TOKEN",
+        "PRIVATE_ORDER",
+        "PRIVATE_ERROR",
+        "PRIVATE_RESPONSE",
+    ):
+        assert secret not in log
+    for field in (
+        "order_id=0",
+        "peer_id=10",
+        "vk_code=902",
+        "category=vk",
+        "result=failed",
+        "result=sent",
+    ):
+        assert field in log
+
+
+async def test_order_confirmation_and_fallback_failures(app):
+    app.order.adm.append(11)
+    event = await ready_order(app, 22)
+
+    async def send(peer_id, message, **kwargs):
+        if peer_id == 22 or (peer_id == 10 and message.startswith("Не удалось")):
+            raise TimeoutError("fixture")
+
+    app.messages.send.side_effect = send
+    await app.order.send_order(event)
+    assert [c.kwargs["peer_id"] for c in app.messages.send.await_args_list] == [
+        10,
+        11,
+        22,
+        10,
+        11,
+    ]
+    assert len(app.storage.read_order()) == 2
