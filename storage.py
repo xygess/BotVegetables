@@ -1,4 +1,7 @@
 import json
+import os
+import tempfile
+from pathlib import Path
 
 from settings import ConfigurationError, get_settings
 
@@ -8,6 +11,34 @@ for filename in ("adress.json", "orders.json", "users.json", "vegetables.json"):
         raise ConfigurationError(
             f"В каталоге BOT_DATA_DIR отсутствует файл {filename}."
         )
+
+
+def _write_json(path: Path, data: object) -> None:
+    temporary = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    )
+    try:
+        with temporary as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=4)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary.name, path)
+    except BaseException:
+        Path(temporary.name).unlink(missing_ok=True)
+        raise
+
+    if os.name == "posix":
+        # The replacement is visible even if syncing its directory now fails.
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
 
 def read_pizzeria():
@@ -20,8 +51,7 @@ def write_pizzeria(pizzeria):
     out = {}
     for index, adress in enumerate(pizzeria):
         out[index] = adress
-    with open(DATA_DIR / "adress.json", "w", encoding="utf8") as f:
-        json.dump(out, f, ensure_ascii=False, indent=4)
+    _write_json(DATA_DIR / "adress.json", out)
 
 
 def read_order():
@@ -31,8 +61,7 @@ def read_order():
 
 
 def write_order(ord):
-    with open(DATA_DIR / "orders.json", "w", encoding="utf8") as f:
-        json.dump(ord, f, ensure_ascii=False, indent=4)
+    _write_json(DATA_DIR / "orders.json", ord)
 
 
 def read_clients():
@@ -42,8 +71,7 @@ def read_clients():
 
 
 def write_clients(clients):
-    with open(DATA_DIR / "users.json", "w", encoding="utf8") as f:
-        json.dump(clients, f, ensure_ascii=False, indent=4)
+    _write_json(DATA_DIR / "users.json", clients)
 
 
 def save_client(user_id):
