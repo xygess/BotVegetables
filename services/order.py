@@ -1,12 +1,30 @@
 from keyboards import build_vegetable_keyboard
 from loader import bot
+from services.prepare_data import prepare_json
+from storage import read_order, write_order
 
 
-async def check_replaced(order, pizzeria):
+def check_replaced(order: dict, pizzeria: str) -> None:
     for ord in order:
         if order[ord]["pizzeria"] == pizzeria and order[ord]["status"] != "history":
             order[ord]["status"] = "replaced"
-    return order
+
+
+def has_submission(orders: dict, draft_id: str) -> bool:
+    return any(order.get("draft_id") == draft_id for order in orders.values())
+
+
+def create_order(payload: dict) -> int | None:
+    # Keep the entire read/modify/write synchronous on the bot's event loop.
+    orders = read_order()
+    if has_submission(orders, payload["draft_id"]):
+        return None
+    prepare_json(orders)
+    check_replaced(orders, payload["pizzeria"])
+    order_id = int(next(reversed(orders))) + 1 if orders else 0
+    orders[order_id] = payload
+    write_order(orders)
+    return order_id
 
 
 async def send_vegetables(peer_id):

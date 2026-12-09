@@ -3,6 +3,7 @@ from vkbottle.bot import Message, MessageEvent
 from vkbottle.dispatch.rules.base import PayloadContainsRule
 
 from loader import adm, bot
+from services.dialog import dialog_lock
 from services.events import callback_payload
 from states import SuperStates
 from storage import read_order, read_pizzeria, veg, write_order, write_pizzeria
@@ -28,44 +29,48 @@ async def valid_address_input(message: Message, expected: SuperStates) -> bool:
 async def create_pizzeria(message: Message) -> None:
     if not is_admin(message.from_id):
         return
+    async with dialog_lock(message.peer_id):
+        await bot.state_dispenser.set(message.peer_id, SuperStates.CREATE)
     await message.answer("Введите адрес точки для добавления")
-    await bot.state_dispenser.set(message.peer_id, SuperStates.CREATE)
 
 
 @bot.on.message(state=SuperStates.CREATE)
 async def create_handler(message: Message) -> None:
-    if not await valid_address_input(message, SuperStates.CREATE):
-        return
-    piz = read_pizzeria()
-    piz.append(message.text)
-    piz.sort()
-    write_pizzeria(piz)
+    async with dialog_lock(message.peer_id):
+        if not await valid_address_input(message, SuperStates.CREATE):
+            return
+        piz = read_pizzeria()
+        piz.append(message.text)
+        piz.sort()
+        write_pizzeria(piz)
+        await bot.state_dispenser.delete(message.peer_id)
     await message.answer(f"Пиццерия по адресу {message.text} успешно добавлена")
-    await bot.state_dispenser.delete(message.peer_id)
 
 
 @bot.on.message(text=["удалить точку", "Удалить точку"], peer_ids=adm)
 async def delete_pizzeria(message: Message) -> None:
     if not is_admin(message.from_id):
         return
+    async with dialog_lock(message.peer_id):
+        await bot.state_dispenser.set(message.peer_id, SuperStates.DELETE)
     await message.answer("Введите адрес точки для удаления")
-    await bot.state_dispenser.set(message.peer_id, SuperStates.DELETE)
 
 
 @bot.on.message(state=SuperStates.DELETE)
 async def delete_handler(message: Message) -> None:
-    if not await valid_address_input(message, SuperStates.DELETE):
-        return
-    piz = read_pizzeria()
-    if message.text in piz:
+    async with dialog_lock(message.peer_id):
+        if not await valid_address_input(message, SuperStates.DELETE):
+            return
+        piz = read_pizzeria()
+        if message.text not in piz:
+            await message.answer(
+                f"Пиццерия по адресу {message.text} не найдена.\nОтправьте адрес заново"
+            )
+            return
         piz.remove(message.text)
         write_pizzeria(piz)
-        await message.answer(f"Пиццерия по адресу {message.text} успешно удалена")
         await bot.state_dispenser.delete(message.peer_id)
-    else:
-        await message.answer(
-            f"Пиццерия по адресу {message.text} не найдена.\nОтправьте адрес заново"
-        )
+    await message.answer(f"Пиццерия по адресу {message.text} успешно удалена")
 
 
 @bot.on.message(fuzzy=["показать сводку"], peer_ids=adm)

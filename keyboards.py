@@ -63,7 +63,10 @@ def build_send_order_keyboard(payload):
     keyboard = Keyboard(inline=True).add(
         Callback(
             "Отправить заказ",
-            payload={"cmd": "send_order", "cart": list(payload["cart"].items())},
+            payload={
+                "cmd": "send_order",
+                "draft_id": payload.get("draft_id"),
+            },
         ),
         color=KeyboardButtonColor.SECONDARY,
     )
