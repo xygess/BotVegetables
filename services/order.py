@@ -4,10 +4,10 @@ from services.prepare_data import prepare_json
 from storage import read_order, write_order
 
 
-def check_replaced(order: dict, pizzeria: str) -> None:
-    for ord in order:
-        if order[ord]["pizzeria"] == pizzeria and order[ord]["status"] != "history":
-            order[ord]["status"] = "replaced"
+def _replace_orders(orders: dict, pizzeria: str, previous_status: str) -> None:
+    for order in orders.values():
+        if order.get("pizzeria") == pizzeria and order.get("status") == previous_status:
+            order["status"] = "replaced"
 
 
 def has_submission(orders: dict, draft_id: str) -> bool:
@@ -20,11 +20,33 @@ def create_order(payload: dict) -> int | None:
     if has_submission(orders, payload["draft_id"]):
         return None
     prepare_json(orders)
-    check_replaced(orders, payload["pizzeria"])
+    _replace_orders(orders, payload["pizzeria"], "pending")
     order_id = int(next(reversed(orders))) + 1 if orders else 0
     orders[order_id] = payload
     write_order(orders)
     return order_id
+
+
+def decide_order(order_id: int, action: str) -> dict | None:
+    if action not in ("approve", "decline"):
+        raise ValueError("Недопустимое решение по заказу")
+    orders = read_order()
+    order = orders.get(str(order_id))
+    if order is None or order.get("status") != "pending":
+        return None
+    if action == "approve":
+        _replace_orders(orders, order["pizzeria"], "approve")
+    order["status"] = action
+    write_order(orders)
+    return order
+
+
+def archive_approved_orders() -> None:
+    orders = read_order()
+    for order in orders.values():
+        if order.get("status") == "approve":
+            order["status"] = "history"
+    write_order(orders)
 
 
 async def send_vegetables(peer_id):
