@@ -6,8 +6,9 @@ from loader import adm, bot
 from services.dialog import dialog_lock
 from services.events import callback_payload
 from services.notifications import Delivery, notify
+from services.order import archive_approved_orders, decide_order
 from states import SuperStates
-from storage import read_order, read_pizzeria, veg, write_order, write_pizzeria
+from storage import read_order, read_pizzeria, veg, write_pizzeria
 
 
 def is_admin(sender_id: object) -> bool:
@@ -103,10 +104,7 @@ async def show_stat(message: Message) -> None:
 async def clear_stat(message: Message) -> None:
     if not is_admin(message.from_id):
         return
-    order = read_order()
-    for ord in order:
-        order[ord]["status"] = "history"
-    write_order(order)
+    archive_approved_orders()
     await message.answer("Сводка очищена")
 
 
@@ -126,9 +124,8 @@ async def send_answer(event: MessageEvent) -> None:
     ):
         return
 
-    orders = read_order()
-    order = orders.get(str(order_id))
-    if order is None or order.get("status") != "pending":
+    order = decide_order(order_id, action)
+    if order is None:
         await notify(
             "decision_stale",
             event.object.peer_id,
@@ -137,8 +134,6 @@ async def send_answer(event: MessageEvent) -> None:
         )
         return
 
-    order["status"] = action
-    write_order(orders)
     answer = "принят" if action == "approve" else "отклонен"
     await notify(
         "decision_admin",
